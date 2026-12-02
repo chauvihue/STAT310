@@ -1,0 +1,365 @@
+---
+title: 'Group Work: Assignment 3'
+author: "Troy Wixson"
+date: 'Due: 12/02/2026'
+output:
+  pdf_document: default
+  html_document:
+    df_print: paged
+---
+
+```{r, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
+                      fig.align = "center")
+options(width = 75)
+```
+
+## Step 5: Visualization continued
+
+In this step you will continue visualizing and summarizing the variables you have chosen. 
+
+(1) If you haven't finished last week, you can visualize the variables/relationships between variables you have chosen. What do you observe from the graphs? 
+
+(2) Compute at least 3 summary statistics from your data. (e.g., infection rate in each population in a state each month; search rate in morning, afternoon, evening and nights)
+
+(3) Compute at least one confidence interval for one of the variables you have chosen, describe in what ways can you consider the data to be a sample. (e.g., you can compute a CI for the search rate, because for each person stopped, whether they are searched or not is random)
+
+
+## Step 6: Hypothesis testing
+
+We will formulate hypotheses that you will test with the data this week. Think about 2-4 ideas you have about the pattern you see in the data. Include in the answer:
+
+- Hypothesis: What are your null and alternative hypotheses? Any literature/news related to your hypotheses?
+
+- Exploratory analysis: Use graph/summary statistics of the data to examine your hypothesis. What do you observe?
+
+- Statistical analysis: How would you use the data to test your hypothesis? Explain what you would do. Carry out the test if you can, but you are not required to do so this week. 
+
+Question examples: 
+
+- Do students returning to UMASS increase the COVID-19 case counts in Hampshire county?
+
+- Are individuals searched more often in San Francisco compared to Philadelphia?
+
+
+### Answer to Step 6
+
+We examine three hypotheses from Part 2 using COVID-19 data from Massachusetts (MA) and Florida (FL). We use a significance level of $\alpha=0.05$, one-sided tests in the directions stated in our original hypotheses, and two-sided 95% confidence intervals (CIs) to show the uncertainty in the estimates. The case study window is October 1 to December 12, 2020; county mortality is measured through December 31, 2020. These are observational data, so the tests address associations rather than causal effects. Since the counties are not a random sample, county-level inference is model-based and should be interpreted cautiously.
+
+#### Preparing the data
+
+We reconstruct the data from Part 2 using the same three files. The data files are stored in `~/Documents/Stat 310/Data`. The R packages needed are `tidyverse`, `readxl`, `lubridate`, `sandwich`, and `lmtest` (install them first if needed).
+
+```{r, message=FALSE, warning=FALSE}
+library(tidyverse)
+library(readxl)
+library(lubridate)
+library(sandwich)
+library(lmtest)
+
+data_dir <- "~/Documents/Stat 310/Data"
+
+states <- c("Florida", "Massachusetts")
+covid <- read_csv(file.path(data_dir, "us-counties-2020.csv"),
+                  col_types = cols(date = col_date(), fips = col_double()),
+                  show_col_types = FALSE) |>
+  filter(state %in% states)
+population <- read_csv(file.path(data_dir, "cc-est2022-agesex-all.csv"),
+                       locale = locale(encoding = "Latin1"),
+                       show_col_types = FALSE) |>
+  filter(YEAR == 1, STNAME %in% states) |>
+  mutate(fips = as.numeric(paste0(STATE, COUNTY)))|>
+  select(fips, STNAME, POPESTIMATE, AGE65PLUS_TOT)
+usda <- read_excel(file.path(data_dir, "Unemployment.xlsx"), skip = 4) |>
+  transmute(fips = as.numeric(FIPS_Code), Metro_2013 = as.numeric(Metro_2013),
+            Unemployment_rate_2020, Median_Household_Income_2021)
+
+roll7 <- function(x) as.numeric(stats::filter(x, rep(1/7, 7), sides = 1))
+state_pop <- population |>
+  group_by(state = STNAME) |>
+  summarize(pop = sum(POPESTIMATE), .groups = "drop")
+state_daily <- covid |>
+  group_by(state, date) |>
+  summarize(cases = sum(cases), deaths = sum(deaths), .groups = "drop") |>
+  left_join(state_pop, by = "state") |>
+  group_by(state) |>
+  arrange(date, .by_group = TRUE) |>
+  mutate(new_cases = cases - lag(cases),
+         new_deaths = deaths - lag(deaths),
+         cases_7day = roll7(new_cases),
+         deaths_7day = roll7(new_deaths),
+         cases_7day_per_100k = cases_7day/pop*1e5,
+         deaths_7day_per_100k = deaths_7day/pop*1e5,
+         case_growth_rate = (cases_7day/lag(cases_7day, 7)-1)*100) |>
+  ungroup()
+cases_win <- state_daily |>
+  filter(between(date, ymd("2020-10-01"), ymd("2020-12-12"))) |>
+  mutate(period = factor(if_else(date < ymd("2020-11-06"), "Before", "After"),
+                         levels = c("Before","After")),
+         phase = factor(case_when(date < ymd("2020-11-06") ~ "Before",
+                                  date < ymd("2020-11-27") ~ "Transition",
+                                  TRUE ~ "Late"),
+                        levels = c("Before", "Transition", "Late")),
+         days_since_policy = as.numeric(date - ymd("2020-11-06")))
+
+# Helper: 95% two-sided CI and directional p-values from a robust covariance.
+inference <- function(model, V, term, alternative = "two.sided") {
+  estimate <- coef(model)[term]
+  se <- sqrt(V[term, term])
+  df <- df.residual(model)
+  t <- estimate/se
+  p <- switch(alternative, less = pt(t, df), greater = pt(t, df, lower.tail = FALSE),
+              two.sided = 2*pt(-abs(t), df))
+  c(estimate = unname(estimate), se = se, t = unname(t), df = df,
+    p = unname(p), lower = unname(estimate - qt(.975, df)*se),
+    upper = unname(estimate + qt(.975, df)*se))
+}
+# Newey-West covariance, 14-day lag, no prewhitening, no small-sample adjustment
+hac <- function(m) NeweyWest(m, lag = 14, prewhite = FALSE, adjust = FALSE)
+```
+
+
+#### Hypothesis 1: COVID-19 case growth in MA compared with FL
+
+**Hypothesis.** Did MA experience slower growth in COVID-19 cases than FL after the November 6 restrictions? Let $\Delta$ denote the difference between MA and FL in the change in mean weekly case growth from before to after November 6. Our original prediction was that the effect would be most visible after at least three weeks.
+
+- $H_0: \Delta \geq 0$ (MA's relative growth did not decrease).
+- $H_a: \Delta < 0$ (MA's relative growth decreased).
+
+**Related literature.** Guy et al. [1] found that state mask mandates were associated with lower county-level COVID-19 case growth, with larger reductions over time. This motivated our expectation that MA's November 6 measures would slow its case growth relative to FL.
+
+**Exploratory analysis.** We calculate weekly growth as the percentage change in the seven-day average of new cases compared with seven days earlier. We compare the pre-policy period (October 1 to November 5), the first three weeks (November 6 to 26), and the delayed period (November 27 to December 12).
+
+```{r}
+cases_win |> group_by(state, period) |>
+  summarize(mean_growth = mean(case_growth_rate), .groups = "drop") |> print()
+cases_win |> group_by(state, phase) |>
+  summarize(mean_growth = mean(case_growth_rate), .groups = "drop") |> print()
+```
+
+
+```{r, fig.width=6.5, fig.height=3.7}
+ggplot(cases_win, aes(phase, case_growth_rate, fill = state)) +
+  geom_boxplot() +
+  labs(x = "Policy period", y = "Weekly case growth (%)",
+       title = "Weekly case growth in MA and FL") +
+  theme_bw()
+```
+
+
+Before November 6, average weekly growth was 23.91% in MA and 12.15% in FL. After November 6, it was 31.29% in MA and 17.23% in FL. In the delayed period (November 27 to December 12), MA averaged 36.15% and FL averaged 10.06%. The descriptive evidence therefore does not support the expected slowdown, even when allowing three weeks for a policy effect.
+
+**Statistical analysis.** We calculate the MA-minus-FL weekly growth gap for each date and regress it on the before/after indicator. The coefficient of the after-period indicator is the same interaction estimate as Model 1 in Part 2. Since successive seven-day averages overlap and observations are serially correlated, ordinary independent-observation standard errors may be misleading. We use Newey--West heteroskedasticity and autocorrelation-consistent standard errors with a 14-day lag, and approximate $t$-based inference. We also estimate the delayed-period contrast as a sensitivity check.
+
+```{r}
+gap <- cases_win |>
+  select(date, state, period, phase, days_since_policy, case_growth_rate,
+         cases_7day_per_100k) |>
+  pivot_wider(names_from = state,
+              values_from = c(case_growth_rate, cases_7day_per_100k)) |>
+  arrange(date) |>
+  mutate(growth_gap = case_growth_rate_Massachusetts - case_growth_rate_Florida,
+         rate_gap = cases_7day_per_100k_Massachusetts - cases_7day_per_100k_Florida)
+h1 <- lm(growth_gap ~ period, data = gap)
+h1_result <- inference(h1, hac(h1), "periodAfter", "less")
+round(h1_result, 4)
+h1_delayed <- lm(growth_gap ~ phase, data = gap)
+h1_late_result <- inference(h1_delayed, hac(h1_delayed), "phaseLate", "less")
+round(h1_late_result, 4)
+```
+
+
+The estimated interaction effect is +2.30 percentage points, with a 95% CI of $(-20.85, 25.45)$ and a one-sided p-value of 0.5782. Since $p>0.05$, we fail to reject $H_0$. The data do not provide sufficient evidence that MA's relative case growth slowed after the restrictions. The delayed-period contrast is +14.33 percentage points (95% CI: $(-7.29, 35.96)$, one-sided p-value 0.9047), which also does not support the original prediction.
+
+This does not prove that the restrictions were ineffective. MA introduced the restrictions in response to rising cases; MA already had higher weekly growth before November 6, and Thanksgiving, changes in testing, and reporting delays may have contributed to the December surge. We cannot distinguish these explanations with the present data alone.
+
+#### Hypothesis 2: Metro versus nonmetro counties in MA
+
+**Hypothesis.** Did nonmetro counties experience faster relative COVID-19 case growth after November 6 than metro counties? Let $\mu_N$ and $\mu_M$ be the mean county-level percentage increases for nonmetro and metro counties, respectively.
+
+- $H_0: \mu_N \leq \mu_M$.
+- $H_a: \mu_N > \mu_M$.
+
+**Related literature.** Cho and Rupasingha [2], cited in Part 2, described the increasing burden of COVID-19 in rural America in fall 2020.
+
+**Exploratory analysis.** For each MA county, we measure the relative increase in its seven-day average of new cases per 100,000 between November 6 and December 12:
+
+$$\text{Growth}=100\times\frac{\text{Ending rate}-\text{Starting rate}}{\text{Starting rate}}.$$
+
+We give each county equal weight because the question concerns the average county, rather than the average resident. This differs from the population-weighted curves in Part 2.
+
+```{r}
+county_daily <- covid |>
+  filter(county != "Unknown") |>
+  group_by(fips) |>
+  arrange(date, .by_group = TRUE) |>
+  mutate(new_cases = cases - lag(cases), new_deaths = deaths - lag(deaths),
+         cases_7day = roll7(new_cases)) |>
+  ungroup() |>
+  left_join(population, by = "fips") |>
+  left_join(usda, by = "fips") |>
+  mutate(rate7 = cases_7day/POPESTIMATE*1e5,
+         metro = factor(Metro_2013, levels = c(0, 1),
+                        labels = c("Nonmetro", "Metro")))
+county_growth <- county_daily |>
+  filter(state == "Massachusetts", date %in% ymd(c("2020-11-06","2020-12-12"))) |>
+  mutate(endpoint = if_else(date == ymd("2020-11-06"), "start", "end")) |>
+  select(county, metro, endpoint, rate7) |>
+  pivot_wider(names_from = endpoint, values_from = rate7) |>
+  mutate(pct_growth = 100*(end/start-1))
+county_growth |> group_by(metro) |>
+  summarize(n = n(), mean = mean(pct_growth), sd = sd(pct_growth),
+            .groups = "drop") |> print()
+```
+
+
+```{r, fig.width=6.5, fig.height=3.7}
+ggplot(county_growth, aes(metro, pct_growth, colour = metro)) +
+  geom_boxplot(outlier.shape = NA) +
+  geom_jitter(width = 0.08, height = 0, size = 2) +
+  labs(x = "County type", y = "Relative increase in case rate (%)",
+       title = "Case growth by MA county type") +
+  theme_bw() + theme(legend.position = "none")
+```
+
+
+The 11 metro counties had mean growth of 284.61% (SD 123.42%), while the three nonmetro counties had mean growth of 543.08% (SD 250.27%). Nonmetro counties therefore had greater relative growth on average, consistent with our earlier graph. This does not imply they had higher absolute case rates throughout the period.
+
+**Statistical analysis.** We use a one-sided Welch two-sample t-test because the two groups have unequal sample sizes and variances. We also report the two-sided 95% CI for the difference in means.
+
+```{r}
+stopifnot(nrow(county_growth) == 14, all(is.finite(county_growth$pct_growth)))
+a <- filter(county_growth, metro == "Nonmetro")$pct_growth
+b <- filter(county_growth, metro == "Metro")$pct_growth
+h2_test <- t.test(a, b, alternative = "greater")
+print(h2_test)
+h2_ci <- t.test(a, b, alternative = "two.sided")$conf.int
+print(h2_ci)
+# Optional sensitivity: permutation test assumes exchangeable county labels.
+v <- c(a,b)
+observed <- mean(a)-mean(b)
+permuted <- combn(seq_along(v), length(a), FUN = function(i) mean(v[i])-mean(v[-i]))
+print(mean(permuted >= observed - 1e-10))
+```
+
+
+The estimated difference in mean growth (nonmetro minus metro) is 258.47 percentage points. The Welch test gives $t=1.732$ and a one-sided p-value of 0.1051. The two-sided 95% CI is $(-315.19, 832.13)$ percentage points. Since $p>0.05$, we fail to reject $H_0$. The descriptive evidence supports the direction of our hypothesis, but the primary test does not establish a statistically significant difference.
+
+There are only three nonmetro counties, and percentage growth is sensitive to small starting rates. Welch's test also assumes independent observations and approximate normality within groups, which are difficult to assess here. An exploratory exact permutation test produces a one-sided p-value of 0.0330, but it assumes exchangeable county labels under the null; this is questionable because metro and nonmetro counties can differ systematically. The results are sensitive to the testing assumptions, so we interpret the evidence cautiously.
+
+#### Hypothesis 3: Population aged 65+ and COVID-19 mortality
+
+**Hypothesis.** Do counties with larger proportions of people aged 65 and older have higher COVID-19 mortality rates? Let $\beta_1$ be the slope of mortality on the percentage of county residents aged 65 and older.
+
+- $H_0: \beta_1 \leq 0$.
+- $H_a: \beta_1 > 0$.
+
+**Related literature.** The CDC [3] reported that older adults had much higher individual risks of COVID-19 mortality. We therefore expected counties with older populations to have higher mortality rates, recognizing that individual and county-level relationships need not be the same.
+
+**Exploratory analysis.** We use all 81 counties in MA and FL and measure deaths per 100,000 from October 1 to December 31, 2020. We examine age and mortality at the county level.
+
+```{r}
+county_cases <- county_daily |>
+  filter(between(date, ymd("2020-10-01"), ymd("2020-12-12"))) |>
+  group_by(fips, county, state) |>
+  summarize(cases_per_100k = sum(new_cases)/mean(POPESTIMATE)*1e5,
+            age_pct = mean(AGE65PLUS_TOT/POPESTIMATE)*100, .groups = "drop")
+county_deaths <- county_daily |>
+  filter(between(date, ymd("2020-10-01"), ymd("2020-12-31"))) |>
+  group_by(fips) |>
+  summarize(deaths_per_100k = sum(new_deaths)/mean(POPESTIMATE)*1e5,
+            .groups = "drop")
+county_summary <- left_join(county_cases, county_deaths, by = "fips")
+stopifnot(nrow(county_summary) == 81)
+county_summary |> group_by(state) |>
+  summarize(n = n(), mean_age_pct = mean(age_pct),
+            mean_deaths = mean(deaths_per_100k), .groups = "drop")
+```
+
+
+```{r, fig.width=6.5, fig.height=3.7}
+ggplot(county_summary, aes(age_pct, deaths_per_100k)) +
+  geom_point(aes(colour = state)) +
+  geom_smooth(method = "lm", formula = y ~ x, se = FALSE) +
+  labs(x = "Population aged 65+ (%)", y = "Deaths per 100,000",
+       title = "Age and COVID-19 mortality by county") + theme_bw()
+```
+
+
+The average county population aged 65+ was 19.23% in MA and 22.50% in FL. Mean county mortality was 37.89 deaths per 100,000 in MA and 50.54 in FL. The scatterplot does not show a clear positive relationship. Union County, FL, is an outlier with a particularly high mortality rate.
+
+**Statistical analysis.** We fit the simple linear regression $Y_i=\beta_0+\beta_1X_i+\epsilon_i$, where $Y_i$ is deaths per 100,000 and $X_i$ is the percentage of residents aged 65+. We use HC3 heteroskedasticity-robust standard errors because county-level mortality variability may not be constant. We additionally control for case rates and state, and separately repeat the simple model without Union County as sensitivity checks (not as a justification for dropping an observation).
+
+```{r}
+h3 <- lm(deaths_per_100k ~ age_pct, data = county_summary)
+h3_result <- inference(h3, vcovHC(h3, type = "HC3"), "age_pct", "greater")
+round(h3_result, 4)
+summary(h3)$r.squared
+h3_adjusted <- lm(deaths_per_100k ~ age_pct + cases_per_100k + state,
+                 data = county_summary)
+print(inference(h3_adjusted, vcovHC(h3_adjusted, type = "HC3"), "age_pct", "greater"))
+h3_no_union <- lm(deaths_per_100k ~ age_pct,
+                  data = filter(county_summary, !(county == "Union" & state == "Florida")))
+print(inference(h3_no_union, vcovHC(h3_no_union, type = "HC3"), "age_pct", "greater"))
+```
+
+
+The estimated slope is -0.144 deaths per 100,000 for each one-percentage-point increase in the population aged 65+. The 95% CI is $(-1.241, 0.953)$, the one-sided p-value is 0.603, and $R^2=0.00077$. Since $p>0.05$, we fail to reject $H_0$. The model explains less than 0.1% of the county-level variation in mortality.
+
+Controlling for case rates and state produces an age coefficient of +0.212 (one-sided p-value 0.361). Excluding Union County produces a coefficient of +0.243 (one-sided p-value 0.280). Neither sensitivity analysis establishes a positive association at the 5% level. This does not contradict the CDC's individual-level findings: inferring individual mortality risk from county-level associations would be an ecological fallacy. Other factors, such as infection prevalence, nursing-home outbreaks, and healthcare access, may affect mortality. Spatial dependence among counties may also limit the reliability of the regression inference.
+
+
+### Regression revisited: 
+
+Go back to your regression work in step 4 and: 
+
+- Inference: Support your findings with a combination of confidence intervals, hypothesis tests, and regression models (including confidence intervals and hypothesis tests).
+
+- Conclusion/Discussion:  What are the most interesting or important points you would like to make in your presentation/paper?
+
+
+### Answer to Regression revisited
+
+#### Inference
+
+We reproduce the two models from Step 4 and calculate ordinary 95% confidence intervals. We also account for serial dependence by estimating the same interaction coefficients using the daily MA-minus-FL gaps with Newey--West standard errors, as in Hypothesis 1. The Model 2 gap regression estimates the difference in the overall time slopes. We use two-sided p-values for this comparison of regression coefficients.
+
+```{r}
+m1 <- lm(case_growth_rate ~ period * state, data = cases_win)
+m2 <- lm(cases_7day_per_100k ~ days_since_policy * state, data = cases_win)
+summary(m1)
+confint(m1)
+summary(m2)
+confint(m2)
+m2_gap <- lm(rate_gap ~ days_since_policy, data = gap)
+print(inference(m2_gap, hac(m2_gap), "days_since_policy"))
+round(inference(h1, hac(h1), "periodAfter"), 4)
+```
+
+
+| Statistic | Model 1 | Model 2 |
+|:--|--:|--:|
+| Interaction estimate | 2.299 | 0.2905 |
+| Ordinary p-value | 0.7248 | $5.46\times10^{-11}$ |
+| Ordinary 95% CI | (-10.59, 15.18) | (0.210, 0.371) |
+| Adjusted p-value | 0.8436 | 0.0034 |
+| Adjusted 95% CI | (-20.85, 25.45) | (0.100, 0.481) |
+| $R^2$ | 0.1207 | 0.8903 |
+
+**Model 1.** The estimated relative increase in MA's weekly growth after November 6 is 2.299 percentage points. Its adjusted CI contains zero and its adjusted two-sided p-value is 0.8436. We find insufficient evidence of a difference in the change in growth between the two states.
+
+**Model 2.** The estimated increase in the daily seven-day average case rate in FL is 0.531 cases per 100,000 per day, versus 0.821 in MA. The difference of 0.2905 has an adjusted CI that excludes zero and a two-sided p-value of 0.0034. MA therefore had a statistically significantly steeper overall upward trend under this model. However, Model 2 fits a single time slope for each state across the entire study window; it does not estimate a change in slope specifically after November 6 and cannot identify a causal policy effect.
+
+#### Conclusion/Discussion
+
+The most important finding is that the data do not support our expectation that MA's restrictions slowed COVID-19 case growth relative to FL during the study window. MA's case rates increased faster overall, especially in early December, but the change in weekly growth relative to FL was not statistically significant. Nonmetro counties in MA experienced faster relative case growth descriptively, although the primary test was inconclusive because the nonmetro group is small. Finally, we found no statistically significant positive relationship between the proportion of older residents and county-level mortality. These findings emphasize the limitations of observational data, especially the short time window, pre-existing trends, possible holiday reporting effects, and unmeasured county characteristics. We should present the results as associations and avoid claiming that the restrictions caused the observed increases.
+
+The original prediction that deaths lag cases remains a descriptive finding from Part 2; it is not one of the three formal tests in this section.
+
+#### References (from Part 2)
+
+[1] Guy et al. (2021). Association of state-issued mask mandates and allowing on-premises restaurant dining with county-level COVID-19 case and death growth rates. CDC MMWR. <https://www.cdc.gov/mmwr/volumes/70/wr/mm7010e3.htm>
+
+[2] Cho and Rupasingha. USDA's Community Facilities Program May Help Rural America Cope with COVID-19. Choices Magazine. <https://www.choicesmagazine.org/UserFiles/file/cmsarticle_800.pdf>
+
+[3] CDC. Risk for COVID-19 Infection, Hospitalization, and Death by Age Group. <https://archive.cdc.gov/www_cdc_gov/coronavirus/2019-ncov/covid-data/investigations-discovery/hospitalization-death-by-age.html>
