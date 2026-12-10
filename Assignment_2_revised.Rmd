@@ -1,0 +1,569 @@
+---
+title: 'Group Work: Assignment 2'
+author: "An Nguyen, Leo Doan, Andy Huynh, Hue Chau"
+date: "Due: 11/16/2026"
+output: pdf_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = F, warning = F,
+                      fig.width = 6, fig.height = 3.2, fig.align = "center")
+library(tidyverse)
+library(readxl)
+```
+
+## Step 3: Exploring the data
+
+Turn in one assignment per team (on Canvas), write the name of the team members on top of the assignment. 
+
+In the last assignment, you have brainstormed some questions you might investigate in the project. Now, you will look into some background related to these questions and start exploring the data. 
+
+(1) Look up some literature about the question you want to study and form some hypothesis from there. For example, what is your state's COVID-story? What were the dates of key events like COVID restrictions taking effect or being removed? What have people found about vaccine efficacy? If you are looking at the open policing data, you can look at some of the literature or news [on the website](https://openpolicing.stanford.edu/publications/). Describe your findings and keep a record of the website/articles you have found. 
+
+**Answer:**
+
+**Massachusetts.** On Nov 2, 2020, Gov. Baker announced new rules that started on Nov 6: masks in all public places (even when people can stay 6 feet apart), a stay at home advisory from 10 pm to 5 am, many businesses closing at 9:30 pm, and private gatherings limited to 10 people indoors and 25 outdoors [1]. Cases and hospitalizations kept rising after Thanksgiving, so on Dec 8 the state announced a rollback to Phase 3, Step 1, starting Dec 13. This cut indoor capacity to 40% and outdoor gatherings to 50 people [2]. This is why our study window ends on Dec 12.
+
+**Florida.** On Sept 25, 2020, Executive Order 20-244 moved Florida to Phase 3. Local governments could not limit restaurants to less than 50% capacity, and fines on individuals for breaking COVID rules were suspended [3]. Florida never had a statewide mask mandate.
+
+**What other studies found.**
+
+- A CDC study of US counties from Mar 1 to Dec 31, 2020 found that mask mandates were linked to slower growth in daily cases, by 0.5 percentage points in the first 20 days and up to 1.8 points after 81 to 100 days. Allowing indoor restaurant dining was linked to faster case growth, but only starting 41 to 60 days later [4].
+- Across the US, rural (nonmetro) areas had lower case rates early in the pandemic, but their total case rate passed metro areas in October 2020 [5].
+- Older people are at much higher risk. People aged 65 to 74 were about 60 times more likely to die from COVID than people aged 18 to 29 [6].
+
+**Our hypotheses**
+
+1. After Nov 6, the 7-day average of new cases per 100,000 in MA will grow more slowly than in Florida, mostly 3 or more weeks later, since the CDC study found the effect of masks grows over time.
+2. Within MA, nonmetro (rural) counties will have faster case growth after Nov 6 than metro counties.
+3. Deaths per 100,000 will follow the same pattern as cases a few weeks later, and counties with more people aged 65 and older will have more deaths per 100,000.
+
+**Sources**
+
+[1] City of Cambridge, news post on the new state COVID measures (Nov 2020): <https://www.cambridgema.gov/covid19/news/2020/11/statemeasurestargetedtocurbrisingcovidcases>
+
+[2] Massachusetts Municipal Association, statewide rollback to Step 1 of Phase 3 (Dec 8, 2020): <https://www.mma.org/administration-announces-statewide-rollback-to-step-1-of-phase-3-effective-dec-13/>
+
+[3] Ogletree Deakins, "Florida Enters Phase 3, Reopens Bars and Restaurants" (Sept 2020): <https://ogletree.com/insights-resources/blog-posts/florida-enters-phase-3-reopens-bars-and-restaurants>
+
+[4] Guy et al., CDC MMWR, mask mandates and on-premises restaurant dining and county-level COVID-19 case and death growth rates (March 2021): <https://www.cdc.gov/mmwr/volumes/70/wr/mm7010e3.htm>
+
+[5] Cho and Rupasingha, "USDA's Community Facilities Program May Help Rural America Cope with COVID-19," Choices Magazine: <https://www.choicesmagazine.org/UserFiles/file/cmsarticle_800.pdf>
+
+[6] CDC, "Risk for COVID-19 Infection, Hospitalization, and Death By Age Group": <https://archive.cdc.gov/www_cdc_gov/coronavirus/2019-ncov/covid-data/investigations-discovery/hospitalization-death-by-age.html>
+
+[7] Data: NYT COVID-19 county data (<https://github.com/nytimes/covid-19-data>), Census county population by age (cc-est2022-agesex-all.csv) and USDA county data (Unemployment.xlsx).
+
+
+(2) Find at least 6 continuous and 2 categorical variables related to your question and describe them in a table. You can also create your own variables. Explain why you choose these variables. 
+
+**Example**
+
+| Variable name  | Description |
+|----|-----|
+|   Vaccinations per 100000  |  Number of vaccinations per 100000 population | 
+|  Population over 65 per 100000   |   Number of adults over 65 years old per 100000 population| 
+
+**Answer:** We first build the variables from the data, then describe them in the table below.
+
+### Preparing the data
+
+```{r}
+# NYT COVID-19 county data for 2020
+covid_2020 <- read_csv("../Documents/Stat_310/Data/us-counties-2020.csv")
+
+# county population and number of people 65 and older (April 2020 estimates)
+population <- read_csv("cc-est2022-agesex-all.csv") |>
+  mutate(fips = as.numeric(paste0(STATE, COUNTY))) |>
+  filter(YEAR == 1) |>
+  select(fips, STNAME, POPESTIMATE, AGE65PLUS_TOT)
+
+# county metro status, unemployment rate and median income (USDA)
+usda <- read_excel("Unemployment.xlsx", skip = 4) |>
+  mutate(fips = as.numeric(FIPS_Code)) |>
+  select(fips, Metro_2013, Unemployment_rate_2020, Median_Household_Income_2021)
+```
+
+```{r}
+# total population of each state
+state_pop <- population |>
+  filter(STNAME %in% c("Massachusetts", "Florida")) |>
+  mutate(state = STNAME) |>
+  group_by(state) |>
+  summarize(pop = sum(POPESTIMATE))
+
+# state level daily data: new cases, new deaths and 7-day averages per 100,000
+state_daily <- covid_2020 |>
+  filter(state %in% c("Massachusetts", "Florida")) |>
+  group_by(state, date) |>
+  summarize(cases = sum(cases), deaths = sum(deaths)) |>   # add up all counties
+  left_join(state_pop, by = "state") |>
+  group_by(state) |>
+  arrange(date) |>
+  mutate(new_cases = cases - lag(cases),                   # today minus yesterday
+         new_deaths = deaths - lag(deaths),
+         # 7-day average = mean of today and the 6 days before
+         cases_7day = (new_cases + lag(new_cases, 1) + lag(new_cases, 2) + lag(new_cases, 3) +
+                         lag(new_cases, 4) + lag(new_cases, 5) + lag(new_cases, 6)) / 7,
+         deaths_7day = (new_deaths + lag(new_deaths, 1) + lag(new_deaths, 2) + lag(new_deaths, 3) +
+                          lag(new_deaths, 4) + lag(new_deaths, 5) + lag(new_deaths, 6)) / 7,
+         cases_7day_per_100k = cases_7day / pop * 100000,
+         deaths_7day_per_100k = deaths_7day / pop * 100000) |>
+  ungroup() |>
+  # "Before Nov 6" or "After Nov 6" (the date MA's new rules started)
+  mutate(period = factor(date >= ymd(20201106), levels = c(FALSE, TRUE),
+                         labels = c("Before Nov 6", "After Nov 6")))
+
+# our study window: Oct 1 to Dec 12, 2020 (MA rolled back to Phase 3, Step 1 on Dec 13)
+state_window <- state_daily |>
+  filter(date >= ymd(20201001), date <= ymd(20201212))
+```
+
+```{r}
+# county level daily data for MA and FL (the "Unknown" county has no population, so we drop it)
+county_daily <- covid_2020 |>
+  filter(state %in% c("Massachusetts", "Florida"), county != "Unknown") |>
+  mutate(fips = as.numeric(fips)) |>
+  arrange(date) |>
+  group_by(fips) |>
+  mutate(new_cases = cases - lag(cases),
+         new_deaths = deaths - lag(deaths)) |>
+  ungroup() |>
+  left_join(population, by = "fips") |>
+  left_join(usda, by = "fips") |>
+  mutate(metro = factor(Metro_2013, levels = c(1, 0), labels = c("Metro", "Nonmetro")))
+
+# one row per county: cases per 100,000 (Oct 1 to Dec 12) and county characteristics
+# (population, age, income and unemployment are the same every day, so mean() just gives that value)
+county_cases <- county_daily |>
+  filter(date >= ymd(20201001), date <= ymd(20201212)) |>
+  group_by(fips, county, state, metro) |>
+  summarize(cases_per_100k = sum(new_cases) / mean(POPESTIMATE) * 100000,
+            prop_above_65 = mean(AGE65PLUS_TOT / POPESTIMATE),
+            median_income_thousands = mean(Median_Household_Income_2021) / 1000,
+            unemployment_rate = mean(Unemployment_rate_2020)) |>
+  ungroup()
+
+# deaths per 100,000 from Oct 1 to Dec 31 (deaths come a few weeks after cases)
+county_deaths <- county_daily |>
+  filter(date >= ymd(20201001), date <= ymd(20201231)) |>
+  group_by(fips) |>
+  summarize(deaths_per_100k = sum(new_deaths) / mean(POPESTIMATE) * 100000)
+
+county_summary <- left_join(county_cases, county_deaths, by = "fips")
+```
+
+| Variable name | Type | Description |
+|----|----|-----|
+| `new_cases` | Continuous | Daily new cases: today's cumulative cases minus yesterday's |
+| `new_deaths` | Continuous | Daily new deaths: today's cumulative deaths minus yesterday's |
+| `cases_7day_per_100k` | Continuous | 7-day average of daily new cases per 100,000 residents (our main outcome) |
+| `deaths_7day_per_100k` | Continuous | 7-day average of daily new deaths per 100,000 residents |
+| `cases_per_100k` | Continuous | Total new cases per 100,000 residents in each county from Oct 1 to Dec 12 |
+| `deaths_per_100k` | Continuous | Total new deaths per 100,000 residents in each county from Oct 1 to Dec 31 |
+| `prop_above_65` | Continuous | Proportion of each county's population aged 65 and older (Census, April 2020) |
+| `median_income_thousands` | Continuous | Median household income of each county in thousands of dollars (USDA, 2021) |
+| `unemployment_rate` | Continuous | Unemployment rate of each county in 2020, in percent (USDA) |
+| `state` | Categorical | Massachusetts or Florida |
+| `period` | Categorical | "Before Nov 6" or "After Nov 6", the day MA's new rules started |
+| `metro` | Categorical | Whether a county is "Metro" or "Nonmetro" (USDA) |
+
+**Why we chose these variables:**
+
+- The case and death variables measure the outcomes in our three questions. We use rates per 100,000 so we can compare MA and FL fairly, since Florida has about 3 times more people. The 7-day average smooths out the dips from less reporting on weekends.
+- `state` and `period` let us compare MA and FL before and after Nov 6 (question 1).
+- `metro` lets us compare urban and rural counties in MA (question 2).
+- `prop_above_65` is included because older people are more likely to die from COVID (question 3).
+- `median_income_thousands` and `unemployment_rate` describe how well off a county is, which might affect how easily COVID spreads there.
+
+
+(3) Visualize and summarize the variables you mentioned in part (2) (you will continue doing this next week). What do you observe from the graphs?
+
+- Create at least 3 plots to visualize variables that you consider to be explanatory. 
+
+- Create at least 3 plots to examine relationship between the explanatory variables and the variable you are interested to study.
+
+### Explanatory variables
+
+```{r}
+# E1: share of people 65 and older in each county
+ggplot(data = county_summary) +
+  geom_histogram(aes(x = prop_above_65), bins = 15, fill = "steelblue", color = "white") +
+  facet_wrap(~state) +
+  xlab("Proportion of population 65 and older") +
+  ylab("Number of counties") +
+  ggtitle("Age 65+ by county") +
+  theme_bw()
+```
+
+**What we see:** Most counties in both states have between 15% and 30% of people aged 65 and older. Florida's counties are older on average, and Florida has a few very old counties, like Sumter County at 58%.
+
+```{r}
+# E2: median household income by state
+ggplot(data = county_summary) +
+  geom_boxplot(aes(x = state, y = median_income_thousands, fill = state)) +
+  xlab("State") +
+  ylab("Median household income ($1000s)") +
+  ggtitle("Median household income by county") +
+  theme_bw()
+```
+
+**What we see:** MA counties have much higher median household incomes than FL counties. The typical MA county is above \$80,000, while the typical FL county is below \$60,000.
+
+```{r}
+# E3: number of metro and nonmetro counties in each state
+ggplot(data = county_summary) +
+  geom_bar(aes(x = state, fill = metro), position = "dodge") +
+  labs(x = "State", y = "Number of counties", fill = "County type",
+       title = "Metro and nonmetro counties") +
+  theme_bw()
+```
+
+**What we see:** Most counties in both states are metro. Florida has 44 metro and 23 nonmetro counties, but MA has only 3 nonmetro counties (Dukes, Franklin and Nantucket), so the MA nonmetro group is small.
+
+```{r}
+# summary of the county variables in each state
+county_summary |>
+  group_by(state) |>
+  summarize(counties = n(),
+            mean_prop_65 = mean(prop_above_65),
+            mean_income = mean(median_income_thousands),
+            mean_unemployment = mean(unemployment_rate))
+```
+
+**What we see:** On average, FL counties have a larger share of people aged 65 and older (22.5% vs. 19.2%) and lower median income (about \$57,600 vs. \$85,000). MA counties had higher unemployment in 2020 (9.7% vs. 7.0%).
+
+### Relationships with the outcome
+
+```{r}
+# R1: 7-day average of new cases per 100,000, MA vs FL
+ggplot(data = state_window) +
+  geom_line(aes(x = date, y = cases_7day_per_100k, color = state)) +
+  geom_vline(xintercept = ymd(20201106), lty = 2) +   # MA's new rules start
+  xlab("Date (2020)") +
+  ylab("New cases per 100,000 (7-day avg)") +
+  ggtitle("Daily new cases, Oct 1 to Dec 12") +
+  theme_bw()
+```
+
+**What we see:** Both states started near 10 new cases per 100,000 on Oct 1 and rose at almost the same speed until the end of November (about 36 on Nov 30). In December, MA jumped to about 70 while FL leveled off around 45. So this graph does not support our first hypothesis, because MA's cases grew faster after the new rules, not slower. The small dip around Thanksgiving is likely from less testing and reporting over the holiday.
+
+```{r}
+# R2: cases before and after Nov 6 in each state
+ggplot(data = state_window) +
+  geom_boxplot(aes(x = period, y = cases_7day_per_100k, fill = state)) +
+  xlab("Period") +
+  ylab("New cases per 100,000 (7-day avg)") +
+  ggtitle("Before vs. after Nov 6") +
+  theme_bw()
+
+# average, lowest and highest 7-day average in each state and period
+state_window |>
+  group_by(state, period) |>
+  summarize(mean = mean(cases_7day_per_100k),
+            min = min(cases_7day_per_100k),
+            max = max(cases_7day_per_100k))
+```
+
+**What we see:** Both states had much higher case rates after Nov 6. Before Nov 6, MA averaged 12.0 new cases per 100,000 a day vs. 14.5 in FL. After Nov 6, MA averaged 42.0 vs. 34.3 in FL, and MA also reached a higher peak (71.5 vs. 44.7).
+
+```{r}
+# R3: metro vs nonmetro counties in MA
+ma_metro_daily <- county_daily |>
+  filter(state == "Massachusetts") |>
+  group_by(metro, date) |>
+  summarize(new_cases = sum(new_cases), pop = sum(POPESTIMATE)) |>
+  group_by(metro) |>
+  arrange(date) |>
+  mutate(cases_7day_per_100k = (new_cases + lag(new_cases, 1) + lag(new_cases, 2) +
+                                  lag(new_cases, 3) + lag(new_cases, 4) + lag(new_cases, 5) +
+                                  lag(new_cases, 6)) / 7 / pop * 100000) |>
+  ungroup() |>
+  filter(date >= ymd(20201001), date <= ymd(20201212))
+
+ggplot(data = ma_metro_daily) +
+  geom_line(aes(x = date, y = cases_7day_per_100k, color = metro)) +
+  geom_vline(xintercept = ymd(20201106), lty = 2) +
+  labs(x = "Date (2020)", y = "New cases per 100,000 (7-day avg)", color = "County type",
+       title = "Massachusetts: metro vs. nonmetro counties") +
+  theme_bw()
+```
+
+**What we see:** Metro counties had higher case rates the whole time. But nonmetro counties grew faster after Nov 6, from 7.7 to 51.1 per 100,000 (about 6.6 times), while metro counties went from 19.4 to 65.2 (about 3.4 times). This supports our second hypothesis, but there are only 3 small nonmetro counties, so this line is noisy.
+
+```{r}
+# R4: 7-day average of new deaths per 100,000, MA vs FL (through Dec 31)
+state_daily |>
+  filter(date >= ymd(20201001), date <= ymd(20201231)) |>
+  ggplot() +
+  geom_line(aes(x = date, y = deaths_7day_per_100k, color = state)) +
+  geom_vline(xintercept = ymd(20201106), lty = 2) +
+  xlab("Date (2020)") +
+  ylab("New deaths per 100,000 (7-day avg)") +
+  ggtitle("Daily new deaths, Oct 1 to Dec 31") +
+  theme_bw()
+```
+
+**What we see:** MA deaths per 100,000 rose steadily from mid November, from 0.30 on Nov 6 to 0.72 on Dec 12 and 0.94 on Dec 31, a few weeks behind the rise in cases. FL deaths stayed between about 0.2 and 0.47. This matches the first part of our third hypothesis, that deaths follow cases with a delay.
+
+```{r}
+# R5: share of people 65+ vs deaths per 100,000 in each county
+ggplot(data = county_summary) +
+  geom_point(aes(x = prop_above_65, y = deaths_per_100k, color = state)) +
+  xlab("Proportion of population 65 and older") +
+  ylab("Deaths per 100,000 (Oct 1 to Dec 31)") +
+  ggtitle("Age 65+ vs. deaths by county") +
+  theme_bw()
+```
+
+**What we see:** There is no clear relationship between the share of older people and deaths per 100,000 at the county level. Most counties are bunched together, and the oldest county (Sumter, FL) does not have high deaths. Union County, FL is an outlier with about 304 deaths per 100,000. So the age part of our third hypothesis is not supported by this graph.
+
+```{r}
+# R6: median income vs cases per 100,000 in each county
+ggplot(data = county_summary) +
+  geom_point(aes(x = median_income_thousands, y = cases_per_100k, color = state)) +
+  xlab("Median household income ($1000s)") +
+  ylab("Cases per 100,000 (Oct 1 to Dec 12)") +
+  ggtitle("Income vs. cases by county") +
+  theme_bw()
+```
+
+**What we see:** There is no clear relationship between median income and cases per 100,000. Counties with similar incomes have very different case rates, in both states.
+
+
+
+
+## Step 4: Applying regression
+
+1. Let's use regression modeling (linear regression) to better understand factors affecting the COVID epidemic or search/contraband found in police stopping. Fit single or multiple (linear) regression models to study the relationships between explanatory and outcome variables. Explain what you find: How do you interpret the fitted coefficients of the explanatory variables? 
+
+### Answer to Step 4 (1)
+
+We focus on our first question: did Massachusetts' case growth slow after its Nov 6 restrictions, compared with Florida? We fit two models using the variables from Step 3 (Oct 1 to Dec 12, 2020).
+
+```{r step4-data}
+# data for the models: state level data from Step 3, Oct 1 to Dec 12, 2020
+cases_win <- state_daily |>
+  group_by(state) |>
+  arrange(date) |>
+  # weekly growth rate: % change in the 7-day average compared with 7 days earlier
+  mutate(case_growth_rate = (cases_7day / lag(cases_7day, 7) - 1) * 100) |>
+  ungroup() |>
+  filter(date >= ymd(20201001), date <= ymd(20201212)) |>
+  mutate(period = factor(date >= ymd(20201106), levels = c(FALSE, TRUE),
+                         labels = c("Before", "After")),          # before or after Nov 6
+         days_since_policy = as.numeric(date - ymd(20201106)))    # Nov 6 is day 0
+```
+
+### Model 1: weekly growth rate on period and state (interaction model)
+
+```{r step4-m1}
+# growth rate explained by period (Before/After), state, and their interaction
+m1 <- lm(case_growth_rate ~ period * state, data = cases_win)
+summary(m1)
+```
+
+*Interpreting the coefficients* (the baseline is Florida, before Nov 6):
+
+- Intercept (12.2): before Nov 6, Florida's 7-day average of new cases grew by 12.2% per week on average.
+- `periodAfter` (5.1): after Nov 6, Florida's average growth rate was 5.1 percentage points higher (17.2% per week).
+- `stateMassachusetts` (11.8): before Nov 6, Massachusetts grew 11.8 percentage points faster than Florida (23.9% per week).
+- `periodAfter:stateMassachusetts` (2.3): after Nov 6, Massachusetts' growth rate went up by 2.3 points more than Florida's did (to 31.3% per week). If the restrictions had slowed growth in Massachusetts compared with Florida, this number would be negative.
+- $R^2$ = 0.12, so period and state explain only about 12% of the variation in the weekly growth rate. The growth rate changes a lot from day to day.
+
+### Model 2: new cases per 100,000 over time, by state (interaction model)
+
+```{r step4-m2}
+# cases per 100,000 explained by time, state, and their interaction
+m2 <- lm(cases_7day_per_100k ~ days_since_policy * state, data = cases_win)
+summary(m2)
+```
+
+```{r step4-m2-plot, fig.width=6.5, fig.height=3}
+ggplot(cases_win, aes(x = days_since_policy, y = cases_7day_per_100k,
+                      colour = state)) +
+  geom_vline(xintercept = 0, linetype = "dashed", colour = "grey30") +
+  geom_point(size = 0.8, alpha = 0.6) +
+  geom_smooth(method = "lm", se = FALSE, formula = y ~ x) +
+  labs(title = "Model 2: new cases per 100,000 over time",
+       subtitle = "Dashed line = Nov 6 (day 0)",
+       x = "Days since Nov 6, 2020", y = "New cases per 100,000", colour = NULL)
+```
+
+*Interpreting the coefficients* (the baseline is Florida):
+
+- Intercept (24.5): Florida's predicted 7-day average was 24.5 new cases per 100,000 on Nov 6 (day 0).
+- `days_since_policy` (0.53): in Florida, new cases per 100,000 went up by about 0.53 each day on average.
+- `stateMassachusetts` (2.7): on Nov 6, Massachusetts' predicted case rate was 2.7 per 100,000 higher than Florida's (about 27.2).
+- `days_since_policy:stateMassachusetts` (0.29): Massachusetts' cases went up by 0.29 more per day than Florida's, so about 0.82 per 100,000 per day in total.
+- $R^2$ = 0.89, so time and state explain about 89% of the variation in case rates.
+
+### What we find
+
+- Neither model shows Massachusetts' cases slowing down after Nov 6 compared with Florida. In Model 1, Massachusetts' growth rate rose slightly more than Florida's after Nov 6. In Model 2, Massachusetts' cases rose faster than Florida's over the whole period.
+- This matches what we saw in the Step 3 plots, so our hypothesis H1 is not supported.
+- These results show associations, not cause and effect. Massachusetts brought in the restrictions because cases were already rising, and Thanksgiving (Nov 26) falls in the "After" period, which could have pushed cases up.
+
+2. Now that you have explored the data using visualization, identified  questions and hypotheses, and fitted regression models, you can start to think about a cohesive story you will tell from your analysis for the final project. (Nothing needs to be turned in for this question, but you are welcome to document the conversation if you want some feedback)
+
+- Introduction: What questions do you want to answer using the data? what motivates you to think about this question? what do you expect to see?
+
+- Descriptive analyses:  Use graph/summary statistics to examine your hypothesis. what do you observe? 
+
+**Introduction**
+
+We want to know whether Massachusetts' COVID-19 restrictions, which took effect on Nov 6, 2020, slowed the growth of new cases compared with Florida. Florida had fully reopened on Sept 25, 2020. We chose this question because the two states took opposite approaches during the same fall surge, which gives us a natural comparison. We expected cases in Massachusetts to grow more slowly after Nov 6 than cases in Florida.
+
+**Descriptive analyses**
+
+We used the 7-day average of new cases per 100,000 and the weekly growth rate to compare the two states before and after Nov 6. Our plots show that cases rose in both states throughout the fall. Massachusetts did not slow down after Nov 6. Its growth rate went up slightly more than Florida's, and its cases jumped in early December after Thanksgiving. Our regression models agree with these plots, so our data do not support our expectation.
+
+**Next steps**
+
+For the final project, we plan to look more closely at the Thanksgiving period, since it may explain part of the December surge in Massachusetts. We also want to explain why the timing of the restrictions makes it hard to say whether they caused any change.
+
+## Additional Analysis and Discussion Based on Instructor Feedback
+
+### 1. Household income and cost of living
+
+Our earlier comparison used nominal household income. Massachusetts also has higher prices, so we use the 2021 Regional Price Parities (RPP) from the Bureau of Economic Analysis to make an approximate purchasing-power comparison. An RPP of 100 represents the national price level. We use 2021 because our income variable is from 2021.
+
+```{r}
+price_levels <- tibble(
+  state = c("Massachusetts", "Florida"),
+  rpp = c(106.698, 101.389)
+)
+
+income_comparison <- county_summary |>
+  group_by(state) |>
+  summarize(nominal_income = mean(median_income_thousands), .groups = "drop") |>
+  left_join(price_levels, by = "state") |>
+  mutate(adjusted_income = nominal_income / (rpp / 100))
+
+knitr::kable(income_comparison, digits = 2,
+             col.names = c("State", "Nominal ($1000s)", "RPP", "Adjusted ($1000s)"))
+```
+
+```{r}
+income_comparison |>
+  select(state, nominal_income, adjusted_income) |>
+  pivot_longer(-state, names_to = "income_type", values_to = "income") |>
+  mutate(income_type = recode(income_type,
+                             nominal_income = "Nominal", adjusted_income = "Price adjusted")) |>
+  ggplot(aes(x = state, y = income, fill = income_type)) +
+  geom_col(position = "dodge") +
+  labs(title = "Household income before and after price adjustment",
+       x = "State", y = "Mean county median income ($1000s)", fill = "Income") +
+  theme_bw()
+```
+
+**What we see:** Massachusetts had a price level about 5.2% higher than Florida in 2021. After adjusting for prices, the average county median income is approximately $79,700 in MA and $56,800 in FL. The income gap becomes smaller, but MA still has higher income. This is an approximate comparison using state-level prices and equally weighted county medians, not the median income of all households in each state. Costs also vary within each state. We cannot conclude that higher income necessarily means a better lifestyle or explains differences in COVID-19 cases.
+
+### 2. Percentage of metro and nonmetro counties
+
+Since MA and FL have different numbers of counties, we add a proportional chart alongside our original count chart.
+
+```{r}
+metro_percent <- county_summary |>
+  count(state, metro) |>
+  group_by(state) |>
+  mutate(proportion = n / sum(n)) |>
+  ungroup()
+
+metro_percent |>
+  mutate(percent = round(proportion * 100, 1)) |>
+  select(state, metro, n, percent)
+
+ggplot(metro_percent, aes(x = state, y = proportion, fill = metro)) +
+  geom_col() +
+  geom_text(aes(label = scales::percent(proportion, accuracy = 0.1)),
+            position = position_stack(vjust = 0.5)) +
+  scale_y_continuous(labels = scales::percent) +
+  labs(title = "Proportion of metro and nonmetro counties",
+       x = "State", y = "Percentage of counties", fill = "County type") +
+  theme_bw()
+```
+
+**What we see:** About 78.6% of MA counties are metro, compared with 65.7% in FL. The nonmetro percentages are 21.4% and 34.3%, respectively. These are percentages of counties, not percentages of residents. MA still has only three nonmetro counties, which limits our comparison for Hypothesis 2.
+
+### 3. The early December surge and important dates
+
+We add reference dates to the original case-rate analysis and compare daily reported cases with the seven-day average. November 6 is the start of the restrictions, November 26 is Thanksgiving, November 27 is three weeks after the restrictions began, and December 1 marks the beginning of the final month in our study window.
+
+```{r, fig.height=4.5}
+key_dates <- tibble(
+  date = as.Date(c("2020-11-06", "2020-11-26", "2020-11-27", "2020-12-01")),
+  event = c("Restrictions", "Thanksgiving", "3-week delay", "Dec 1")
+)
+
+ggplot(state_window, aes(x = date, y = cases_7day_per_100k, color = state)) +
+  geom_line() +
+  geom_vline(data = key_dates, aes(xintercept = date, linetype = event),
+             color = "grey35") +
+  labs(title = "COVID-19 case rates and important dates",
+       x = "Date (2020)", y = "New cases per 100,000 (7-day avg)",
+       color = "State", linetype = "Event") +
+  theme_bw() +
+  theme(legend.position = "bottom", legend.box = "vertical")
+```
+
+```{r, fig.height=4.5}
+state_window |>
+  filter(date >= ymd(20201101)) |>
+  mutate(daily_rate = new_cases / pop * 100000) |>
+  ggplot(aes(x = date)) +
+  geom_col(aes(y = daily_rate), fill = "grey75") +
+  geom_line(aes(y = cases_7day_per_100k), color = "steelblue", linewidth = 0.9) +
+  geom_vline(xintercept = ymd(20201126), linetype = 2) +
+  facet_wrap(~state, ncol = 1) +
+  labs(title = "Daily reports and seven-day average",
+       subtitle = "Dashed line: Thanksgiving; blue line: seven-day average",
+       x = "Date (2020)", y = "New cases per 100,000") +
+  theme_bw()
+```
+
+```{r}
+state_window |>
+  filter(date %in% ymd(c(20201105, 20201106, 20201126,
+                         20201127, 20201201, 20201212))) |>
+  select(state, date, new_cases, cases_7day_per_100k) |>
+  arrange(date, state) |>
+  knitr::kable(digits = 2, col.names = c("State", "Date", "New cases", "7-day rate"))
+```
+
+**November 6:** Cases were already increasing before the restrictions took effect. The policy was introduced in response to that increase. Cases reported on and shortly after November 6 could reflect infections that occurred before the restrictions. Therefore, the increase around this date does not show that restrictions caused more cases.
+
+**Thanksgiving and early December:** Both states recorded zero new cases on November 26 in our NYT data, followed by 4,658 reported cases in MA and 17,344 in FL on November 27. The COVID Tracking Project also records that MA did not publish an update on Thanksgiving. This supports the possibility of holiday reporting effects, not zero infections on Thanksgiving. A December 7 WBUR article reported disagreement about whether the increase was mainly due to Thanksgiving gatherings or the continuation of an earlier surge. Our graph shows a sustained increase in MA into December, not just one unusually high reporting day. We cannot separate increased transmission, testing changes, and reporting delays using case counts alone. December 1 is a descriptive reference date, not a verified causal event.
+
+### 4. Sensitivity analysis of the study window
+
+To examine whether the late surge influences our first regression model, we fit the same model over three different study windows. The original model and its results are retained. We compare the interaction coefficient, which measures how much more the average weekly growth rate changed in MA than in FL after November 6.
+
+```{r}
+end_dates <- as.Date(c("2020-11-25", "2020-11-30", "2020-12-12"))
+
+sensitivity_results <- map_dfr(seq_along(end_dates), function(i) {
+  end_date <- end_dates[i]
+  model <- lm(case_growth_rate ~ period * state,
+              data = filter(cases_win, date <= end_date))
+  tibble(end_date = end_date,
+         interaction = unname(coef(model)["periodAfter:stateMassachusetts"]))
+})
+
+knitr::kable(sensitivity_results, digits = 2,
+             col.names = c("End date", "Interaction (percentage points)"))
+```
+
+**What we see:** The interaction is approximately -6.33 percentage points when ending on November 25, -7.76 when ending on November 30, and +2.30 when ending on December 12. The direction changes when December is included, showing that the original estimate is sensitive to the study window. The shorter windows also exclude much or all of the expected three-week policy delay. They are descriptive robustness checks rather than new definitive tests of policy effectiveness. We do not select a preferred window based on which result supports our hypothesis. The overlapping seven-day growth estimates are serially dependent, so we do not interpret ordinary regression p-values as independent-observation evidence here.
+
+### 5. Additional findings and limitations
+
+These additional analyses help explain why comparing income, county counts, and case growth requires care. Adjusting income for prices reduces the income gap, comparing county percentages makes the geographic comparison clearer, and the sensitivity analysis shows that the early December observations affect the estimated relative growth. Our original hypotheses and results remain unchanged. We cannot establish whether the restrictions or Thanksgiving caused the observed changes with the available data.
+
+**Additional sources**
+
+[8] Bureau of Economic Analysis, 2021 Regional Price Parities, via FRED (all items, national price level = 100): Massachusetts <https://fred.stlouisfed.org/data/MARPPALL>; Florida <https://fred.stlouisfed.org/data/FLRPPALL>.
+
+[9] WBUR, December 7, 2020, reporting on the post-Thanksgiving COVID-19 increase in Massachusetts: <https://www.wbur.org/news/2020/12/07/massachusetts-coronavirus-covid-surge-thanksgiving>.
+
+[10] The COVID Tracking Project, Massachusetts reporting notes: <https://covidtracking.com/data/state/massachusetts/notes/>.
